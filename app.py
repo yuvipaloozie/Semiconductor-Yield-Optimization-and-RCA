@@ -1,174 +1,100 @@
+import json
+from base64 import b64encode
+from pathlib import Path
+
 import streamlit as st
 import pandas as pd
-import numpy as np
-import joblib
-import time
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-from src.preprocessing import clean_and_prepare_data
+from src.trends import plot_historian_trend
 
-st.set_page_config(page_title="Fab Yield Dashboard", layout="wide", initial_sidebar_state="expanded")
+ROOT = Path(__file__).resolve().parent
+st.set_page_config(page_title="Fab Yield Dashboard", page_icon=(ROOT/"assets/wafer.svg").read_text(), layout="wide", initial_sidebar_state="expanded")
+font = b64encode((ROOT/'assets/fonts/GoogleSans.woff').read_bytes()).decode()
+st.html("""<style>
+@font-face{font-family:'Google Sans';src:url(data:font/woff;base64,FONT_DATA) format('woff');font-weight:400 700}
+.stApp :is(h1,h2,h3,p,button,label,[data-testid=stMetricValue],[data-baseweb=select] div){font-family:'Google Sans',Arial,sans-serif}
+.block-container{padding-top:3.6rem;max-width:1200px}
+.stApp h1{font-size:1.9rem;letter-spacing:-.025em;padding:0}
+.stApp h2,.stApp h3{font-size:1.25rem}
+[data-testid=stSidebar]{background:#1a2129}
+[data-testid=stSidebar] :is(h2,p,label,button,[data-testid=stSlider] div){color:white!important}
+[data-testid=stSidebar] button[kind=secondary]{border-radius:3px;background:#262e38;border:1px solid #6b7885}
+[data-testid=stSidebar] button[kind=secondary]:hover{background:#3c4856}
+[data-testid=stSidebar] [data-testid=stSlider] [role=slider]>div{color:#aad3ff!important}
+[data-testid=stSidebar] button[kind=primary]{background:#1c69d4;border:0;border-radius:3px}
+[data-testid=stSidebar] button[kind=primary]:hover{background:#0653b6}
+[data-testid=stSidebar] [data-baseweb=select]>div{background:white;border-radius:3px}
+[data-testid=stMetricValue]{font-size:1.6rem;font-variant-numeric:tabular-nums}
+</style>""".replace('FONT_DATA', font))
 
-@st.cache_resource
-def load_production_assets():
-    model = joblib.load('models/secom_v1_model.pkl')
-    with open('models/threshold.txt', 'r') as f:
-        threshold = float(f.read())
-    top_features = joblib.load('models/top_features.pkl')
-    pdp_limits = joblib.load('models/pdp_limits.pkl')
-    return model, threshold, top_features, pdp_limits
 
 @st.cache_data
 def load_and_prep_data(filepath):
-    df_raw = pd.read_csv(filepath)
-    X_clean, y = clean_and_prepare_data(df_raw, is_training=False)
-    return X_clean, y
+    report = json.loads((ROOT/'reports/metrics.json').read_text())
+    scores = pd.read_csv(ROOT/'reports/predictions.csv', parse_dates=['time'])
+    sensors = {f['period']: list(f['drivers'])[:3] for f in report['folds']}
+    raw = pd.read_csv(filepath, usecols=sorted(set().union(*sensors.values())))
+    return scores.join(raw, on='row'), sensors
 
 
-def plot_historian_trend(history_df, sensor_name, pdp_data, prob_threshold):
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    
-    limit_val = pdp_data['limit']
-    direction = pdp_data['direction']
-    
-    chart_min = history_df[sensor_name].min() * 0.95
-    chart_max = history_df[sensor_name].max() * 1.05
-    if chart_min == chart_max: chart_min -= 1; chart_max += 1
+def reset():
+    st.session_state.pos = 1
+    st.session_state.playing = False
 
 
-    safe_color = "rgba(189, 195, 199, 0.2)"   # Muted Grey for normal operation
-    danger_color = "rgba(231, 76, 60, 0.1)"    # Muted Red for danger zone
-    
-    if direction == "Upper":
-        fig.add_hrect(y0=chart_min, y1=limit_val, fillcolor=safe_color, layer="below", line_width=0, yref="y")
-        fig.add_hrect(y0=limit_val, y1=chart_max, fillcolor=danger_color, layer="below", line_width=0, yref="y")
-    else:
-        fig.add_hrect(y0=limit_val, y1=chart_max, fillcolor=safe_color, layer="below", line_width=0, yref="y")
-        fig.add_hrect(y0=chart_min, y1=limit_val, fillcolor=danger_color, layer="below", line_width=0, yref="y")
-
-   
-    fig.add_hline(y=limit_val, line_color="#7F8C8D", line_width=2, line_dash="dash", annotation_text="Operating Limit", secondary_y=False)
-
-    # Sensor Trace (Slate Navy)
-    fig.add_trace(
-        go.Scatter(x=history_df['Hour'], y=history_df[sensor_name], 
-                   mode='lines+markers', line=dict(color='#2C3E50', width=2.5), 
-                   name=f'Sensor {sensor_name} (PV)'), secondary_y=False
-    )
-    
-    # ML Probability Trace (Process Blue)
-    fig.add_trace(
-        go.Scatter(x=history_df['Hour'], y=history_df['Probability'], 
-                   mode='lines', line=dict(color='#3498DB', width=2.5), 
-                   name='Predicted Risk'), secondary_y=True
-    )
-    
-    # Financial Alarm Line (Red)
-    fig.add_hline(y=prob_threshold, line_dash="solid", line_color="#C0392B", 
-                  annotation_text="Alarm Threshold", annotation_position="top left", secondary_y=True)
-    
-    fig.update_layout(
-        title=dict(text=f"Parameter {sensor_name}", font=dict(color='#2C3E50', size=16)),
-        height=280, margin=dict(l=20, r=20, t=40, b=20),
-        xaxis_title="Time (Hours)", hovermode="x unified",
-        template="plotly_white", # Clean white/grey theme
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color='#2C3E50'))
-    )
-    
-    fig.update_yaxes(title_text="Process Value", secondary_y=False, range=[chart_min, chart_max], gridcolor='#E5E8E8')
-    fig.update_yaxes(title_text="Risk Probability", secondary_y=True, range=[0, max(0.2, history_df['Probability'].max() + 0.05)], tickformat='.1%', showgrid=False)
-    
-    return fig
+def toggle():
+    if st.session_state.pos >= len(live_feed):
+        st.session_state.pos = 0
+    st.session_state.playing = not st.session_state.playing
 
 
-model, threshold, TOP_SENSORS, pdp_limits = load_production_assets()
-X_live, y_live = load_and_prep_data("data/uci-secom.csv")
-
-TOP_3 = TOP_SENSORS[:3]
+data, channels = load_and_prep_data(ROOT/"data/uci-secom.csv")
+state = st.session_state
+state.setdefault('pos', 15)
+state.setdefault('playing', False)
 
 st.title("Plant Operations Dashboard")
-st.markdown("Live SCADA View")
-
 st.sidebar.header("System Controls")
-sim_speed = st.sidebar.slider("Simulation Feed Rate (Sec)", 0.1, 2.0, 0.5)
-start_button = st.sidebar.button("INITIATE PROCESS MONITOR", type="primary", use_container_width=True)
-
-st.sidebar.markdown("---")
-
-with st.sidebar.expander("Exploratory Model Analysis"):
-    st.markdown("Review the static SHAP and PDP diagnostics generated during model training.")
-    try:
-        st.image("reports/shap_summary.png", caption="Global Feature Importance")
-        st.image("reports/partial_dependence.png", caption="Partial Dependence Limits")
-    except FileNotFoundError:
-        st.warning("Diagnostic reports not found. Run main.py to generate.")
+period = st.sidebar.selectbox("Test period", list(channels)[::-1], on_change=reset,
+                              format_func=lambda k: pd.Timestamp(k).strftime('From %d %b %Y'))
+live_feed = data[data.period == period].reset_index(drop=True)
+TOP_3 = channels[period]
+sim_speed = st.sidebar.slider("Seconds per record", 0.1, 2.0, 0.5)
+st.sidebar.button("Pause" if state.playing else ("Replay" if state.pos == len(live_feed) else "Start"),
+                  type="primary", width="stretch", on_click=toggle)
+st.sidebar.button("Reset", width="stretch", on_click=reset)
 
 
-met_col1, met_col2, met_col3 = st.columns(3)
-met_card1 = met_col1.empty()
-met_card2 = met_col2.empty()
-met_card3 = met_col3.empty()
+@st.fragment(run_every=sim_speed if state.playing else None)
+def monitor():
+    if state.playing:
+        state.pos += 1
+        if state.pos == len(live_feed):
+            state.playing = False
+            st.rerun()
+    history_df = live_feed.iloc[:state.pos]
+    row = history_df.iloc[-1]
+    status = "Running" if state.playing else ("Complete" if state.pos == len(live_feed) else "Paused")
+    st.caption(f"SECOM replay  /  {status}  /  {row.time:%d %b %Y, %H:%M}  /  Record {state.pos} of {len(live_feed)}  /  Alarms {history_df.alarm.sum()}")
+    met_col1, met_col2, met_col3 = st.columns(3)
+    met_col1.metric("Risk score" + (" | ALARM" if row.alarm else ""), f"{row.score:.4f}")
+    accuracy = history_df.alarm.eq(history_df.actual).mean()
+    met_col2.metric("Accuracy", f"{accuracy:.1%}")
+    failures = int(history_df.actual.sum())
+    caught = int((history_df.alarm & history_df.actual.eq(1)).sum())
+    met_col3.metric(f"Recall ({caught}/{failures})" if failures else "Recall",
+                    f"{caught / failures:.1%}" if failures else "—")
+    st.pyplot(plot_historian_trend(history_df.tail(15), TOP_3), width="stretch")
 
-st.markdown("---")
+    st.markdown("### Sensor Log")
+    log = history_df.tail(50).iloc[::-1]
+    records = log[['time', *TOP_3, 'score']].copy()
+    records.columns = ['Time', *[f'Sensor {s}' for s in TOP_3], 'Risk score']
+    records['System output'] = log.alarm.map({True: 'Alarm', False: 'No alarm'})
+    records.loc[(log.score > log.cutoff) & ~log.available, 'System output'] = 'Budget held'
+    records['Actual result'] = log.actual.map({1: 'Fail', 0: 'Pass'})
+    records['Validation'] = (log.alarm == log.actual).map({True: 'Correct', False: 'Miss'})
+    st.dataframe(records, width="stretch", hide_index=True,
+                 column_config={'Risk score': st.column_config.NumberColumn(format='%.4f')})
 
-chart_placeholders = {s: st.empty() for s in TOP_3}
 
-st.markdown("### Sensor Log")
-log_placeholder = st.empty()
-
-if start_button:
-    live_feed = X_live.sample(50).copy()
-    live_feed['Actual_Label'] = y_live.loc[live_feed.index].values
-    live_feed = live_feed.reset_index(drop=True)
-    
-    history_df = pd.DataFrame(columns=['Hour', 'Probability'] + TOP_3)
-    log_records = []
-    
-    correct_predictions = 0
-    scrap_prevented = 0
-    
-    for i, row in live_feed.iterrows():
-        input_df = pd.DataFrame([row[X_live.columns]])
-        prob = model.predict_proba(input_df)[0][1]
-        
-        pred_label = 1 if prob >= threshold else 0
-        actual_label = int(row['Actual_Label'])
-        
-        is_correct = (pred_label == actual_label)
-        if is_correct: correct_predictions += 1
-        if pred_label == 1 and actual_label == 1: scrap_prevented += 1
-        
-        hour_label = f"Hour {i+1}"
-        ai_decision = "[ALARM] Scrap Expected" if pred_label == 1 else "[NORMAL] Pass"
-        ground_truth = "Fail" if actual_label == 1 else "Pass"
-        validation = "Correct" if is_correct else "Miss"
-            
-        new_row = {'Hour': hour_label, 'Probability': prob}
-        for s in TOP_3: new_row[s] = row[s]
-        history_df = pd.concat([history_df, pd.DataFrame([new_row])], ignore_index=True)
-        
-        # Log Table data
-        log_entry = {"Time": hour_label}
-        for s in TOP_3: log_entry[f"Sensor {s}"] = round(row[s], 3)
-        log_entry.update({
-            "Risk Prob": f"{prob:.1%}",
-            "System Output": ai_decision,
-            "Actual Result": ground_truth,
-            "Validation": validation
-        })
-        log_records.insert(0, log_entry)
-      
-    
-        current_acc = correct_predictions / (i + 1)
-        met_card1.metric("Production Uptime", f"{i + 1} Hours")
-        met_card2.metric("Inference Accuracy", f"{current_acc:.1%}")
-        met_card3.metric("Scrap Events Prevented", scrap_prevented)
-        
-        plot_df = history_df.tail(15) 
-        for s in TOP_3:
-            fig_hist = plot_historian_trend(plot_df, s, pdp_limits[s], threshold)
-            chart_placeholders[s].plotly_chart(fig_hist, use_container_width=True, key=f"hist_{s}_step_{i}")
-
-        log_placeholder.dataframe(pd.DataFrame(log_records), use_container_width=True, hide_index=True)
-
-        time.sleep(sim_speed)
+monitor()

@@ -1,42 +1,32 @@
+"""Input contract and training-only transformations."""
+from pathlib import Path
+
 import pandas as pd
-import numpy as np
-import joblib
-import os
 from sklearn.impute import KNNImputer
 
-def clean_and_prepare_data(df, is_training=True):
-    if 'Time' in df.columns:
-        df = df.drop(columns=['Time'])
-    
-    target = 'Pass/Fail'
-    y = df[target].replace(-1, 0) if target in df.columns else None
-    X = df.drop(columns=[target]) if target in df.columns else df.copy()
-    
-    if not os.path.exists('models'): os.makedirs('models')
+ROOT = Path(__file__).resolve().parents[1]
 
-    if is_training:
-        print("Preprocessing:")
 
-        null_thresh = 0.5
-        X = X.dropna(thresh=X.shape[0] * (1 - null_thresh), axis=1)
-        
-        unique_counts = X.nunique()
-        X = X.drop(columns=unique_counts[unique_counts <= 1].index)
-        
- 
-        imputer = KNNImputer(n_neighbors=5)
-        X_imputed = pd.DataFrame(imputer.fit_transform(X), columns=X.columns, index=X.index)
-        
-    
-        joblib.dump(imputer, 'models/knn_imputer.pkl')
-        joblib.dump(list(X.columns), 'models/feature_columns.pkl')
-        
-        return X_imputed, y
-    else:
-       
-        features = joblib.load('models/feature_columns.pkl')
-        imputer = joblib.load('models/knn_imputer.pkl')
-       
-        X = X[features]
-        X_imputed = pd.DataFrame(imputer.transform(X), columns=X.columns, index=X.index)
-        return X_imputed, y
+def load_records():
+    data = pd.read_csv(ROOT / 'data/uci-secom.csv')
+    ref = pd.read_csv(ROOT / 'data/secom_labels.data', sep=' ', header=None)
+    dates = pd.to_datetime(ref[1], format='%d/%m/%Y %H:%M:%S')
+    labels = data['Pass/Fail']
+    if not (labels.equals(ref[0]) and dates.is_monotonic_increasing):
+        raise ValueError('UCI labels or ordering changed. Revalidate row alignment.')
+    raw = data['Time']
+    mismatch = raw.ne(dates.dt.strftime('%Y-%m-%d %H:%M:%S'))
+    swapped = dates.dt.strftime('%Y-%d-%m %H:%M:%S')
+    if not raw[mismatch].equals(swapped[mismatch]):
+        raise ValueError('Unrecognized timestamp mismatch')
+    return data.drop(columns=['Time', 'Pass/Fail']), labels.eq(1).astype(int), dates, int(mismatch.sum())
+
+
+def fit_preprocessor(x):
+    keep = x.columns[(x.notna().mean() >= .5) & (x.nunique() > 1)]
+    return KNNImputer(n_neighbors=5).fit(x[keep])
+
+
+def transform(imputer, x):
+    cols = imputer.feature_names_in_
+    return pd.DataFrame(imputer.transform(x.loc[:, cols]), columns=cols, index=x.index)

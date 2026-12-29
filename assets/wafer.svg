@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>SECOM wafer</title>
+  <defs><clipPath id="w"><circle cx="32" cy="32" r="30"/></clipPath></defs>
+  <g clip-path="url(#w)">
+    <path fill="#1c69d4" d="M0 0h64v64H0z"/>
+    <path fill="#1a2129" d="M32 0h32v32H32zM0 32h32v32H0z"/>
+    <path fill="#8dc7ff" d="M32 32h15v15H32z"/>
+    <path stroke="white" stroke-width="2" d="M17 0v64M32 0v64M47 0v64M0 17h64M0 32h64M0 47h64"/>
+  </g>
+</svg>

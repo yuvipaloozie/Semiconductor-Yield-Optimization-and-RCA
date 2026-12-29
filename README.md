@@ -1,79 +1,87 @@
-# Semiconductor Yield Optimization & Root Cause Analysis
-### Determining Sensor Limits for Manufacturing using XGBoost and SHAP
+# <img src="assets/wafer.svg" width="34" alt=""> Semiconductor yield monitoring
 
-![Python](https://img.shields.io/badge/Python-3.9-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)
-![XGBoost](https://img.shields.io/badge/XGBoost-E87500?style=for-the-badge)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=for-the-badge&logo=scikitlearn&logoColor=white)
-![pandas](https://img.shields.io/badge/pandas-150458?style=for-the-badge&logo=pandas&logoColor=white)
-![SHAP](https://img.shields.io/badge/SHAP-A64CA6?style=for-the-badge)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![XGBoost](https://img.shields.io/badge/XGBoost-class_weighted-1c69d4)
+![Streamlit](https://img.shields.io/badge/Streamlit-replay-FF4B4B?logo=streamlit&logoColor=white)
+![Matplotlib](https://img.shields.io/badge/Matplotlib-trends-1a2129)
 
-## Summary
-This project uses the UCI SECOM dataset to study defect detection when failures are rare and missed defects cost more than false alarms. The pipeline combines preprocessing, cost-sensitive XGBoost and model interpretation to:
-1.  **Predict Failures:** Identify **48% of yield excursions** in the reported evaluation. This is model recall, not a measured improvement over an existing plant control system.
-2.  **Optimize Business Value:** Tuned the model based on financial impact (Cost of Scrap vs. Cost of Inspection) rather than just raw accuracy.
-3.  **Define Control Limits:** Used interpretability techniques to propose actionable changes similar to SPC.
+**How many failed tests can a fab flag while sending fewer than 10% of records to inspection?** This historical replay compares two ways to act on the same XGBoost scores from [UCI SECOM](https://doi.org/10.24432/C54305).
 
-The results below describe the notebook analysis. The app training module uses SMOTE before fitting XGBoost, so its saved model should be evaluated separately from the notebook run. A Streamlit dashboard adapts the notebook workflow and simulates live inference on process data. The dashboard can be viewed here: https://secom-dash.streamlit.app/ 
+[Run the dashboard](#run-locally) · [Notebook](notebook/SECOMGoldenBatch.ipynb) · [Record-level predictions](reports/predictions.csv) · [Model metrics](reports/metrics.json)
 
----
+## Results
 
-## The Business Problem
-* **The Data:** UCI SECOM Dataset (Semiconductor Manufacturing). 590 sensors, ~1500 batches.
-* **The Challenge:**
-    * **Extreme Class Imbalance:** Failures are rare (~6%), making standard models biased toward "Pass."
-    * **High Dimensionality & Noise:** Hundreds of redundant sensors.
-    * **Cost Asymmetry (simulated):** A missed failure (False Negative) costs **$10,000**, while a false alarm (False Positive) costs only **$500**.
+<!-- results -->
 
----
+| Policy | Alarms | Caught | False alarms | Accuracy | Precision | Recall | Modeled cost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Adaptive alarm | 81/949 | 8/39 | 73 | 89.04% | 9.88% | 20.51% | $346,500 |
+| Fixed cutoff | 57/949 | 6/39 | 51 | 91.15% | 10.53% | 15.38% | $355,500 |
 
-## Code Structure
+![Review decisions by outcome](assets/review_outcomes.png)
 
-### 1: Preprocessing/Cleaning
-The preprocessing pipeline handles missing values, inactive sensors and correlated features:
-* **Variance Thresholding:** Removed 100+ "dead" sensors (zero variance).
-* **Multicollinearity Filter:** Dropped redundant features ($r > 0.95$) to reduce noise.
-* **KNN Imputation:** Used K-Nearest Neighbors to fill missing data using similarities across sensor measurements.
+### Adaptive alarms by test period
 
-### 2: Cost-Sensitive Modeling
-I trained an **XGBoost Classifier** specifically tuned for imbalance:
-* **Class Weights:** Applied `scale_pos_weight` to heavily penalize missed failures.
-* **Hyperparameter Tuning:** Used `RandomizedSearchCV` to optimize tree depth and learning rate.
-* **Performance:**
-    * **ROC-AUC:** Improved from 0.50 (Baseline) to **0.733** (Tuned).
-    * **Recall:** The final model captures **48%** of all defects.
+| Start | Alarms | Caught | False alarms | Accuracy | Precision | Recall | Modeled cost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2008-09-01 | 17/240 | 2/6 | 15 | 92.08% | 11.76% | 33.33% | $47,500 |
+| 2008-09-16 | 32/350 | 1/11 | 31 | 88.29% | 3.12% | 9.09% | $115,500 |
+| 2008-10-01 | 32/359 | 5/22 | 27 | 87.74% | 15.62% | 22.73% | $183,500 |
 
-### 3: Financial Optimization
-The decision threshold changes the balance between missed defects and false alarms. I compared the default 0.50 threshold with thresholds chosen for F1 and for the simulated scrap/inspection costs:
+<!-- end results -->
 
-* **F1-Score Threshold:** 0.45.
-* **Minimum Cost Threshold:** **0.35**.
-* **Decision:** The reported analysis selects **0.35**. It accepts more false alarms to reduce missed defects under the stated cost assumptions.
+The adaptive policy caught two more failures with 24 more inspections. It still missed 31 of 39 failures. In late September both policies caught just one failure, and the adaptive rule raised 24 more false alarms. We explored these periods during model development, so these results need confirmation on fresh data.
 
-![Business Cost Curve](assets/business_impact.png)
+## Replay
 
-### 4. Engineering Insights (Root Cause Analysis)
-Using **SHAP (SHapley Additive exPlanations)**, we identified **Sensor 103** as the #1 predictor of failure.
+Press **Start** to advance the October preview, or **Reset** to start at record one. The sidebar controls speed and test period. Accuracy and recall accumulate from the start of each period. Recall stays blank until the first failure. The 15-record charts use equal spacing even when timestamps are irregular.
 
-![SHAP Summary Plot](assets/shap_summary.png)
+![October replay of three sensor readings, scores and alarms](assets/replay.png)
 
-### 5. Virtual Metrology
-I used **Partial Dependence Plots (PDP)** to examine the model response to Sensor 103 and propose a candidate operating window based on the SHAP findings.
+The black line shows the raw sensor reading on the left axis. Blue shows the uncalibrated score on the right. The dashed line tracks the 11th-highest of the previous 100 scores. A red dot indicates an issued alarm. The log marks a threshold crossing as **Budget held** when another alarm would reach or exceed 10% of records seen. Missing readings break the sensor line.
 
-* **Observation:** The fitted model associates Sensor 103 values below **-0.012** with lower failure risk.
-* **Risk Spike:** The PDP analysis reports a doubling in predicted failure probability as the value crosses **-0.009**.
-* **Recommendation:** Evaluate **-0.012** as a candidate Upper Control Limit (UCL) for Sensor 103. The model response alone does not establish that changing the sensor value will prevent a defect.
+## Evaluation
 
-![Sensor 103 PDP](assets/operating_103.png)
+1. Align 1,567 records with the [original labels](data/secom_labels.data). The loader corrects 582 month/day swaps without editing the raw CSV. Only the 590 anonymized channels enter preprocessing.
+2. Test September 1–15, September 16–30 and October 1–17, 2008. Reserve the preceding 21 days for validation and fit only on earlier rows. Each test starts with a fresh model and a reset alarm counter.
+3. Drop constant channels and those over 50% missing using training rows alone. Fit five-neighbor KNN imputation on the original scales. Train 100 XGBoost trees with depth 5, learning rate 0.1, seed 42 and a positive weight equal to training passes divided by failures.
+4. **Adaptive** starts with the last 100 validation scores. Each record must exceed the rolling threshold and keep cumulative alarms strictly below 10%. The first ten records cannot trigger an alarm. Every score enters the history after the decision.
+5. **Fixed** minimizes validation cost over distinct validation scores and a no-alarm option, subject to at most 10% flagged in validation. Ties favor higher cutoffs. Test workload can drift.
 
----
+## Inspection economics
 
-## Results and Evaluations
-The reported model reaches 0.733 ROC-AUC and 48% defect recall. SHAP and PDP help identify a sensor setting to investigate, while the cost analysis compares inspection and scrap tradeoffs. The original **$50,000 - $100,000 per year** estimate is a projection based on assumed scrap reduction, not savings measured in a manufacturing deployment. The proposed control limit still needs process and intervention validation. 
+The scenario assigns $500 per false alarm, $10,000 per missed failure and zero cost to correct decisions. Never alarming would cost $390,000. The chart varies the miss cost with decisions held fixed. SECOM provides no intervention outcomes or realized savings.
 
----
-## Future Steps
-- Consider extension of this dataset using synthetic data generation for training new models
-- Use a simpler tree based model to create interpretable procedural documents in a flowchart/tree for operators
-- Utilize a constrained VAE to develop a more balanced dataset for training
+![Cost sensitivity](assets/business_impact.png)
 
+## Model diagnostics
+
+TreeSHAP ranks channels by mean absolute contribution to the log odds across each test period. The replay displays the top three retrospectively. Their ranking does not affect training or alarm decisions.
+
+![Channel contributions](assets/shap_summary.png)
+
+Partial dependence varies channel 103 while holding the remaining inputs fixed. It describes the model response. Anonymous channels cannot establish root causes or safe operating limits.
+
+![Channel 103 sensitivity](assets/operating_103.png)
+
+## Run locally
+
+Use Python 3.12 in a clean environment. The dashboard reads saved results and can launch without training.
+
+```bash
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+To regenerate scores, plots and README tables, then check them against the replay, run
+
+```bash
+python main.py
+python -m unittest discover -s tests
+```
+
+## Data and scope
+
+Historical playback assumes measurements are available before inspection and labels are available at each training boundary. SECOM lacks tool, lot and measurement-stage metadata. The dashboard shows recorded test outcomes for evaluation.
+
+McCann & Johnston (2008), [SECOM](https://archive.ics.uci.edu/dataset/179/secom), UCI Machine Learning Repository, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Original labels via the [SECOM mirror](https://github.com/adityabagchi24/SECOM-Dataset-Analysis). Derived outputs include aligned dates, scores and alarm decisions. [Google Sans license](assets/fonts/OFL.txt).
