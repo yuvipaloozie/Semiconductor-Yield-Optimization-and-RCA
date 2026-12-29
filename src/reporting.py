@@ -1,5 +1,6 @@
 """Generate the README result tables and all figures from the same run."""
 import pandas as pd
+from .diagnostics import confusion_figure, ranking_figure
 from .trends import plot_historian_trend
 
 import matplotlib
@@ -107,6 +108,8 @@ def publish(m):
     fold = m['folds'][-1]
     tags = list(fold['drivers'])[:3]
     scores = pd.read_csv(ROOT/'reports/predictions.csv', parse_dates=['time'])
+    confusion_figure(scores).savefig(ROOT/'assets/confusion.png', dpi=145)
+    ranking_figure(scores).savefig(ROOT/'assets/ranking.png', dpi=145)
     raw = pd.read_csv(ROOT/'data/uci-secom.csv', usecols=tags)
     window = scores[scores.period == fold['period']].head(15).join(raw, on='row')
     plot_historian_trend(window, tags).savefig(ROOT/'assets/replay.png', dpi=150)
