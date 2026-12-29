@@ -76,6 +76,7 @@ python -m streamlit run app.py
 To regenerate scores, plots and README tables, then check them against the replay, run
 
 ```bash
+python -m pip install -r requirements-training.txt
 python main.py
 python -m unittest discover -s tests
 ```
